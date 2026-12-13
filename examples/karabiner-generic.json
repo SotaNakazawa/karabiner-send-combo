@@ -1,0 +1,18 @@
+{
+  "title": "send-combo: Caps Lock + 5 -> Ctrl+Alt+Shift+F5 (generic example)",
+  "rules": [
+    {
+      "description": "Caps Lock + 5 -> Ctrl+Alt+Shift+F5 via send-combo",
+      "manipulators": [
+        {
+          "type": "basic",
+          "from": {
+            "key_code": "5",
+            "modifiers": { "mandatory": ["caps_lock"] }
+          },
+          "to": [ { "shell_command": "$HOME/.local/bin/send-combo ctrl+alt+shift+f5" } ]
+        }
+      ]
+    }
+  ]
+}

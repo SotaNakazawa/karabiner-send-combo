@@ -1,0 +1,5 @@
+send-combo
+*.o
+*.dSYM/
+build/
+.DS_Store
