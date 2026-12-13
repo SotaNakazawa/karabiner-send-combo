@@ -45,6 +45,7 @@ up shift flags=none" "$($BIN --dry-run cmd+shift+4)"
 # held cmd lifting: lifted after first modifier press, with held flag still set
 eq "held cmd" "down ctrl flags=ctrl,cmd
 up cmd(held) flags=ctrl
+up rcmd(held) flags=ctrl
 down alt flags=ctrl,alt
 down shift flags=ctrl,alt,shift
 down f2 flags=ctrl,alt,shift,fn
@@ -53,6 +54,7 @@ up shift flags=ctrl,alt
 up alt flags=ctrl
 up ctrl flags=none" "$($BIN --dry-run --assume-held cmd ctrl+alt+shift+f2)"
 eq "held no-mod combo" "up cmd(held) flags=none
+up rcmd(held) flags=none
 down f5 flags=fn
 up f5 flags=fn" "$($BIN --dry-run --assume-held cmd f5)"
 # held modifier that is part of the combo is not lifted
@@ -62,6 +64,7 @@ eq "--keep-held" "$($BIN --dry-run ctrl+f1)" "$($BIN --dry-run --keep-held --ass
 # multiple combos in order; lifting only before the first
 out=$($BIN --dry-run --assume-held cmd f1 f2)
 eq "multi order" "up cmd(held) flags=none
+up rcmd(held) flags=none
 down f1 flags=fn
 up f1 flags=fn
 down f2 flags=fn
@@ -82,6 +85,16 @@ code "assume-held needs dry-run" 2 --assume-held cmd
 code "ok" 0 ctrl+f1
 "$BIN" --version | grep -q '0.1.0' && ok || bad version
 "$BIN" --help >/dev/null && ok || bad help
+
+# event-count limits: worst-case combos must not truncate
+big=ctrl+alt+shift+cmd+fn+f1
+args=""; i=0; while [ $i -lt 64 ]; do args="$args $big"; i=$((i+1)); done
+n=$($BIN --dry-run --assume-held ctrl,alt,shift,cmd $args | wc -l | tr -d ' ')
+eq "64 max combos, no truncation" "768" "$n"
+n=$($BIN --dry-run --assume-held cmd,ctrl,alt,shift ctrl+alt+shift+cmd+fn+f1 | wc -l | tr -d ' ')
+eq "12x combo count" "12" "$n"
+code "65 combos rejected" 2 $args $big
+code "assume-held too long" 2 --assume-held "$(printf 'cmd,%.0s' $(seq 1 60))cmd" a
 
 echo "tests: $pass passed, $fail failed"
 [ "$fail" = 0 ]

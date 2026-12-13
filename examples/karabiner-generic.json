@@ -10,7 +10,7 @@
             "key_code": "5",
             "modifiers": { "mandatory": ["caps_lock"] }
           },
-          "to": [ { "shell_command": "$HOME/.local/bin/send-combo ctrl+alt+shift+f5" } ]
+          "to": [ { "shell_command": "\"$HOME/.local/bin/send-combo\" ctrl+alt+shift+f5" } ]
         }
       ]
     }

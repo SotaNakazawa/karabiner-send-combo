@@ -10,18 +10,21 @@
 #include <unistd.h>
 
 #define VERSION "0.1.0"
-#define MAX_EVENTS 128
+#define MAX_COMBOS 64
+// Per combo: 5 modifiers down+up (10) + key down+up (2) + 4 held modifiers x left+right up (8) = 20.
+#define MAX_EVENTS_PER_COMBO 20
+#define MAX_EVENTS (MAX_COMBOS * MAX_EVENTS_PER_COMBO)
 
 enum { M_CTRL = 1, M_ALT = 2, M_SHIFT = 4, M_CMD = 8, M_FN = 16 };
 
-typedef struct { const char *name; int bit; CGKeyCode code; CGEventFlags flag; } ModInfo;
+typedef struct { const char *name; const char *rname; int bit; CGKeyCode code; CGKeyCode rcode; CGEventFlags flag; } ModInfo;
 // Canonical press order: ctrl, alt, shift, cmd, fn.
 static const ModInfo MODS[] = {
-    {"ctrl",  M_CTRL,  kVK_Control,  kCGEventFlagMaskControl},
-    {"alt",   M_ALT,   kVK_Option,   kCGEventFlagMaskAlternate},
-    {"shift", M_SHIFT, kVK_Shift,    kCGEventFlagMaskShift},
-    {"cmd",   M_CMD,   kVK_Command,  kCGEventFlagMaskCommand},
-    {"fn",    M_FN,    kVK_Function, kCGEventFlagMaskSecondaryFn},
+    {"ctrl",  "rctrl",  M_CTRL,  kVK_Control,  kVK_RightControl, kCGEventFlagMaskControl},
+    {"alt",   "ralt",   M_ALT,   kVK_Option,   kVK_RightOption,  kCGEventFlagMaskAlternate},
+    {"shift", "rshift", M_SHIFT, kVK_Shift,    kVK_RightShift,   kCGEventFlagMaskShift},
+    {"cmd",   "rcmd",   M_CMD,   kVK_Command,  kVK_RightCommand, kCGEventFlagMaskCommand},
+    {"fn",    NULL,     M_FN,    kVK_Function, 0,                kCGEventFlagMaskSecondaryFn},
 };
 #define NMODS 5
 
@@ -110,9 +113,10 @@ static void flags_str(CGEventFlags f, char *out, size_t n) {
 }
 
 static int nev;
-static Event ev[MAX_EVENTS];
+static Event ev[MAX_EVENTS + 8];
 static void add(CGKeyCode code, int down, CGEventFlags flags, const char *label) {
-    if (nev >= MAX_EVENTS) return;
+    // Cannot overflow: combos are capped at MAX_COMBOS and each emits <= MAX_EVENTS_PER_COMBO events.
+    if (nev >= MAX_EVENTS) { fprintf(stderr, "send-combo: internal error: event buffer full\n"); exit(2); }
     ev[nev].code = code; ev[nev].down = down; ev[nev].flags = flags;
     snprintf(ev[nev].label, sizeof ev[nev].label, "%s", label); nev++;
 }
@@ -127,7 +131,9 @@ static void build(const Combo *c, int held) {
         if (!lifted) { lifted = 1; \
             for (int j = 0; j < NMODS; j++) if (to_lift & MODS[j].bit) { \
                 cur &= ~MODS[j].flag; char l[24]; snprintf(l, sizeof l, "%s(held)", MODS[j].name); \
-                add(MODS[j].code, 0, cur, l); } } } while (0)
+                add(MODS[j].code, 0, cur, l); \
+                snprintf(l, sizeof l, "%s(held)", MODS[j].rname); \
+                add(MODS[j].rcode, 0, cur, l); } } } while (0)
     int pressed_any = 0;
     for (int i = 0; i < NMODS; i++) if (c->mods & MODS[i].bit) {
         cur |= MODS[i].flag; add(MODS[i].code, 1, cur, MODS[i].name);
@@ -160,13 +166,17 @@ static void usage(FILE *o) {
           "Exit codes: 0 ok, 1 Accessibility not granted, 2 usage/parse error\n", o);
 }
 
-static void write_log(const char *path, int argc, char **argv, int first, int trusted, const char *result) {
+static void write_log(const char *path, const char **cargs, int n, int trusted, const char *result) {
     if (!path) return;
-    FILE *f = fopen(path, "a"); if (!f) return;
+    FILE *f = fopen(path, "a");
+    if (!f) { fprintf(stderr, "send-combo: warning: cannot open log file '%s'\n", path); return; }
     char ts[32]; time_t t = time(NULL); struct tm tmv; localtime_r(&t, &tmv);
     strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%S%z", &tmv);
     fprintf(f, "%s combos=", ts);
-    for (int i = first; i < argc; i++) fprintf(f, "%s%s", i > first ? " " : "", argv[i]);
+    for (int i = 0; i < n; i++) {
+        if (i) fputc(' ', f);
+        for (const char *q = cargs[i]; *q; q++) fputc(((unsigned char)*q < 0x20 || *q == 0x7f) ? '?' : *q, f);
+    }
     fprintf(f, " trusted=%d result=%s\n", trusted, result);
     fclose(f);
 }
@@ -174,8 +184,8 @@ static void write_log(const char *path, int argc, char **argv, int first, int tr
 int main(int argc, char **argv) {
     int delay_ms = 8, keep_held = 0, dry = 0, assume = 0;
     const char *logpath = NULL;
-    Combo combos[64]; int ncombos = 0;
-    const char *combo_args[64];
+    Combo combos[MAX_COMBOS]; int ncombos = 0;
+    const char *combo_args[MAX_COMBOS];
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -192,7 +202,9 @@ int main(int argc, char **argv) {
                 delay_ms = (int)n;
             } else if (!strcmp(a, "--log")) logpath = v;
             else {
-                char b[128]; snprintf(b, sizeof b, "%s", v); lower(b);
+                char b[128];
+                if (strlen(v) >= sizeof b) { fprintf(stderr, "send-combo: --assume-held value too long\n"); return 2; }
+                strcpy(b, v); lower(b);
                 for (char *t = strtok(b, ","); t; t = strtok(NULL, ",")) {
                     int m = mod_from_name(t);
                     if (!m || m == M_FN) { fprintf(stderr, "send-combo: bad --assume-held modifier '%s' (use ctrl,alt,shift,cmd)\n", t); return 2; }
@@ -202,7 +214,7 @@ int main(int argc, char **argv) {
         }
         else if (a[0] == '-' && a[1] == '-') { fprintf(stderr, "send-combo: unknown option '%s'\n", a); usage(stderr); return 2; }
         else {
-            if (ncombos >= 64) { fprintf(stderr, "send-combo: too many combos\n"); return 2; }
+            if (ncombos >= MAX_COMBOS) { fprintf(stderr, "send-combo: too many combos (max %d)\n", MAX_COMBOS); return 2; }
             combo_args[ncombos] = a;
             if (parse_combo(a, &combos[ncombos]) < 0) return 2;
             ncombos++;
@@ -210,8 +222,6 @@ int main(int argc, char **argv) {
     }
     if (assume && !dry) { fprintf(stderr, "send-combo: --assume-held requires --dry-run\n"); return 2; }
     if (!ncombos) { usage(stderr); return 2; }
-    int first_combo_arg = 1;
-    for (int i = 1; i < argc; i++) if (argv[i] == combo_args[0]) { first_combo_arg = i; break; }
 
     int trusted = 1;
     if (!dry) {
@@ -220,7 +230,7 @@ int main(int argc, char **argv) {
         trusted = AXIsProcessTrustedWithOptions(opt) ? 1 : 0;
         CFRelease(opt);
         if (!trusted) {
-            write_log(logpath, argc, argv, first_combo_arg, 0, "not-trusted");
+            write_log(logpath, combo_args, ncombos, 0, "not-trusted");
             fputs("send-combo: Accessibility permission is not granted, so macOS would silently drop the events.\n"
                   "Allow the process that launches send-combo in System Settings > Privacy & Security > Accessibility\n"
                   "(from Karabiner-Elements this is karabiner_console_user_server), then run again.\n", stderr);
@@ -239,12 +249,29 @@ int main(int argc, char **argv) {
     for (int i = 0; i < ncombos; i++) build(&combos[i], i == 0 ? held : 0);
 
     CGEventSourceRef src = dry ? NULL : CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    if (!dry && !src) {
+        fputs("send-combo: could not create event source; nothing was posted\n", stderr);
+        write_log(logpath, combo_args, ncombos, trusted, "error-no-event-source");
+        return 1;
+    }
     for (int i = 0; i < nev; i++) {
         if (dry) {
             char fs[64]; flags_str(ev[i].flags, fs, sizeof fs);
             printf("%s %s flags=%s\n", ev[i].down ? "down" : "up", ev[i].label, fs);
         } else {
             CGEventRef e = CGEventCreateKeyboardEvent(src, ev[i].code, ev[i].down);
+            if (!e) {
+                fputs("send-combo: could not create key event; releasing modifiers\n", stderr);
+                for (int j = NMODS - 1; j >= 0; j--) {
+                    CGEventRef r = CGEventCreateKeyboardEvent(src, MODS[j].code, false);
+                    if (!r) continue;
+                    CGEventSetFlags(r, 0); CGEventPost(kCGHIDEventTap, r); CFRelease(r);
+                    usleep((useconds_t)delay_ms * 1000);
+                }
+                write_log(logpath, combo_args, ncombos, trusted, "error-event-create");
+                CFRelease(src);
+                return 1;
+            }
             CGEventSetFlags(e, ev[i].flags);
             CGEventPost(kCGHIDEventTap, e);
             CFRelease(e);
@@ -252,6 +279,6 @@ int main(int argc, char **argv) {
         }
     }
     if (src) CFRelease(src);
-    if (!dry) write_log(logpath, argc, argv, first_combo_arg, trusted, "ok");
+    if (!dry) write_log(logpath, combo_args, ncombos, trusted, "ok");
     return 0;
 }
