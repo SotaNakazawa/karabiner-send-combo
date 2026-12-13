@@ -96,6 +96,8 @@ See [`examples/karabiner-generic.json`](examples/karabiner-generic.json) (Caps L
 - Verify what macOS sees: open Karabiner-EventViewer, "macOS key events" tab (not only "Karabiner-Elements key events"), and trigger the shortcut. You should see ctrl/option/shift down, F1 down/up with those modifiers, then releases.
 - `--dry-run` shows what would be posted without needing permission.
 - Remote end opens a Start menu or misses a modifier: try a larger `--delay-ms` (e.g. 20).
+- No log line at all (not even `trusted=0`): Karabiner did not run the `shell_command`. We observed Karabiner's console user server losing its connection to the core service (`receiver: peer_invalidated` in `~/.local/share/karabiner/log/console_user_server.log`), after which no `shell_command` ran. Restarting it fixed it: `launchctl kickstart -k gui/$(id -u)/org.pqrs.service.agent.Karabiner-Console-User-Server-v3`. If it still does not run, use an absolute path instead of `$HOME` in `shell_command`.
+- macOS's own modifier-key settings (e.g. Caps Lock -> Control in System Settings > Keyboard) stop working once Karabiner grabs the keyboard. Recreate them in Karabiner's Simple Modifications. This is Karabiner behavior, not send-combo, but it is easy to mistake for a side effect.
 
 ## Alternatives
 
@@ -148,6 +150,8 @@ make test
 - 何も起きない: アクセシビリティを確認し、`--log /tmp/send-combo.log` を付けて `trusted=0` が無いか見る。
 - macOS が実際に受け取ったキーは Karabiner-EventViewer の「macOS key events」タブで確認。
 - 相手側で取りこぼす: `--delay-ms 20` などに増やす。
+- ログが1行も出ない（`trusted=0` すら無い）: Karabiner が `shell_command` を実行していません。Karabiner のコマンド実行部分（console user server）が内部で切断され（`~/.local/share/karabiner/log/console_user_server.log` に `receiver: peer_invalidated`）、以後 `shell_command` が動かなくなった例を確認しています。`launchctl kickstart -k gui/$(id -u)/org.pqrs.service.agent.Karabiner-Console-User-Server-v3` で再起動すると直りました。それでも動かなければ `$HOME` の代わりに絶対パスを書いてください。
+- macOS 側の修飾キー設定（例: キーボード設定の Caps Lock -> Control）は、Karabiner がキーボードをつかむと効かなくなります。Karabiner の Simple Modifications で同じ割り当てを作り直してください（send-combo ではなく Karabiner の仕様ですが、副作用と間違えやすい点です）。
 
 ## 代替
 
